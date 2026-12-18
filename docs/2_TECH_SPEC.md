@@ -2,48 +2,65 @@
 
 ## 1. 스택
 
-| 계층 | 선택 | 버전/플랜 | 이유 |
-|---|---|---|---|
-| DB / API | Supabase | Free tier | 무료, PostgreSQL, RLS, JS SDK |
-| Frontend | Vanilla HTML/CSS/JS | ES2020+ | 빌드 불필요, GitHub Pages 직배포 |
-| 배포 | GitHub Pages | 무료 | repo 이미 연결됨 |
+| 계층 | 로컬 | 프로덕션 |
+|---|---|---|
+| Frontend | Vanilla HTML/CSS/JS | 동일 (Express가 정적 파일 서빙) |
+| Backend | Node.js LTS + Express | Render Free Web Service |
+| DB | PostgreSQL (직설치) | Supabase (PostgreSQL 호환) |
+| 보안 미들웨어 | helmet · cors · express-rate-limit · express-validator | 동일 |
+
+> **이식 원칙**: DB 연결 정보만 `.env`에서 바꾸면 코드 변경 없이 로컬 → 클라우드 전환.
 
 ## 2. 파일 구조
 
 ```
 09-class-signup/
-├── CLAUDE.md              ← 세션 필수 선행 독서 안내
+├── CLAUDE.md
 ├── docs/
 │   ├── README.md
 │   ├── 1_PRD.md
 │   ├── 2_TECH_SPEC.md
 │   ├── 3_WORK_UNITS.md
 │   └── 4_FINAL_CHECKLIST.md
-├── src/
-│   ├── index.html         ← 진입점
-│   ├── css/
-│   │   └── style.css
-│   └── js/
-│       ├── supabase.js    ← Supabase 클라이언트 초기화
-│       ├── classes.js     ← 클래스 목록 로드·렌더
-│       └── register.js    ← 신청 처리 로직
-├── .env.example           ← 환경변수 예시 (실제값 없음)
-├── README.md
-└── .gitignore
+├── db/
+│   ├── schema.sql          ← 테이블·인덱스 정의
+│   └── seed.sql            ← 샘플 클래스 3건
+├── middleware/
+│   └── security.js         ← helmet, cors, rate-limit, validator
+├── routes/
+│   └── classes.js          ← /api/classes, /api/register
+├── public/                 ← 정적 프론트엔드 (Express가 서빙)
+│   ├── index.html
+│   ├── css/style.css
+│   └── js/app.js
+├── pool.js                 ← PostgreSQL 연결 풀
+├── server.js               ← Express 진입점
+├── .env                    ← 실제 비밀값 (gitignore)
+├── .env.example            ← 키 목록만 (값 없음)
+├── .gitignore
+└── package.json
 ```
 
-> **배포**: `src/` 폴더를 GitHub Pages root로 설정하거나, 루트에 index.html을 두고 배포.  
-> GitHub Pages 무료 플랜은 단일 폴더 서빙이므로 최종 배포 시 `src/` 내용을 루트로 올림.
+## 3. 환경변수 (.env)
 
-## 3. 환경변수
+```
+# 로컬 개발
+DB_HOST=localhost
+DB_PORT=5432
+DB_NAME=class_signup
+DB_USER=class_app          # 슈퍼유저 아닌 전용 role
+DB_PASSWORD=...
+PORT=3000
+CORS_ORIGIN=http://localhost:3000
 
-| 변수 | 용도 |
-|---|---|
-| `SUPABASE_URL` | Supabase 프로젝트 URL |
-| `SUPABASE_ANON_KEY` | Supabase public anon key (공개 가능, RLS로 보호) |
-
-> anon key는 클라이언트 JS에 포함돼도 안전함. RLS 정책이 접근 범위를 제한함.  
-> 코드에 직접 하드코딩 대신 `config.js` (gitignore 처리)에 분리.
+# 프로덕션 (Render + Supabase)
+# DB_HOST=db.xxxx.supabase.co
+# DB_PORT=5432
+# DB_NAME=postgres
+# DB_USER=postgres
+# DB_PASSWORD=...
+# CORS_ORIGIN=https://your-render-app.onrender.com
+```
 
 ## 4. DB 스키마
 
@@ -51,17 +68,17 @@
 
 ```sql
 CREATE TABLE classes (
-  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  level         text NOT NULL CHECK (level IN ('A', 'B', 'C')),
-  title         text NOT NULL,
-  description   text,
-  datetime      timestamptz NOT NULL,
-  capacity      int NOT NULL CHECK (capacity > 0),
-  enrolled      int NOT NULL DEFAULT 0 CHECK (enrolled >= 0),
-  location_type text NOT NULL CHECK (location_type IN ('online', 'offline')),
-  region        text,                        -- offline만 사용
-  is_active     boolean NOT NULL DEFAULT true,
-  created_at    timestamptz DEFAULT now()
+  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  level         TEXT NOT NULL CHECK (level IN ('A', 'B', 'C')),
+  title         TEXT NOT NULL,
+  description   TEXT,
+  datetime      TIMESTAMPTZ NOT NULL,
+  capacity      INT NOT NULL CHECK (capacity > 0),
+  enrolled      INT NOT NULL DEFAULT 0 CHECK (enrolled >= 0),
+  location_type TEXT NOT NULL CHECK (location_type IN ('online', 'offline')),
+  region        TEXT,
+  is_active     BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at    TIMESTAMPTZ DEFAULT NOW()
 );
 ```
 
@@ -69,94 +86,161 @@ CREATE TABLE classes (
 
 ```sql
 CREATE TABLE registrations (
-  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  class_id        uuid NOT NULL REFERENCES classes(id),
-  applicant_name  text NOT NULL,
-  created_at      timestamptz DEFAULT now()
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  class_id        UUID NOT NULL REFERENCES classes(id),
+  applicant_name  TEXT NOT NULL,
+  created_at      TIMESTAMPTZ DEFAULT NOW(),
+  UNIQUE (class_id, applicant_name)   -- 중복 신청 방지
 );
 ```
 
-## 5. RLS 정책
+### 4-3. 인덱스
 
 ```sql
--- classes: 누구나 읽기 가능
-ALTER TABLE classes ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "public read classes"
-  ON classes FOR SELECT USING (true);
-
--- registrations: 직접 INSERT 불가 (함수를 통해서만)
-ALTER TABLE registrations ENABLE ROW LEVEL SECURITY;
--- 정책 없음 → anon은 접근 불가, SECURITY DEFINER 함수만 접근
+CREATE INDEX idx_registrations_class_id ON registrations(class_id);
 ```
 
-## 6. 정원 제어 — 원자적 PostgreSQL 함수
+## 5. API 명세
 
-```sql
-CREATE OR REPLACE FUNCTION register_for_class(
-  p_class_id uuid,
-  p_name     text
-)
-RETURNS json
-LANGUAGE plpgsql
-SECURITY DEFINER   -- RLS 우회, 함수 소유자 권한으로 실행
-AS $$
-DECLARE
-  v_rows_updated int;
-  v_reg_id       uuid;
-BEGIN
-  -- 1. 원자적 업데이트: enrolled < capacity 조건이 경쟁 방지 핵심
-  UPDATE classes
-  SET    enrolled = enrolled + 1
-  WHERE  id = p_class_id
-    AND  enrolled < capacity
-    AND  is_active = true;
+### GET /api/classes
 
-  GET DIAGNOSTICS v_rows_updated = ROW_COUNT;
+클래스 목록 반환 (is_active = true 만).
 
-  -- 2. 업데이트된 행 없음 → 마감
-  IF v_rows_updated = 0 THEN
-    RETURN json_build_object('success', false, 'error', 'full');
-  END IF;
-
-  -- 3. 신청 기록 저장
-  INSERT INTO registrations (class_id, applicant_name)
-  VALUES (p_class_id, p_name)
-  RETURNING id INTO v_reg_id;
-
-  RETURN json_build_object('success', true, 'registration_id', v_reg_id);
-
-EXCEPTION WHEN OTHERS THEN
-  RETURN json_build_object('success', false, 'error', SQLERRM);
-END;
-$$;
+**Response 200**
+```json
+[
+  {
+    "id": "uuid",
+    "level": "A",
+    "title": "직접반 1기",
+    "description": "...",
+    "datetime": "2027-02-01T01:00:00.000Z",
+    "capacity": 10,
+    "enrolled": 3,
+    "remaining": 7,
+    "location_type": "offline",
+    "region": "서울"
+  }
+]
 ```
 
-**왜 안전한가**: PostgreSQL의 UPDATE는 행 단위 잠금을 사용. `enrolled < capacity` 조건이 같은 행에 동시 접근하는 모든 트랜잭션 중 하나만 성공하게 함. Edge Function 없이 DB 단에서 완전히 해결.
+### POST /api/register
 
-## 7. 프론트엔드 — Supabase 호출 패턴
+신청 처리 (원자적).
+
+**Request Body**
+```json
+{ "class_id": "uuid", "name": "홍길동" }
+```
+
+**Response 200 — 성공**
+```json
+{ "success": true }
+```
+
+**Response 409 — 정원 마감 또는 중복 신청**
+```json
+{ "success": false, "error": "full" }
+{ "success": false, "error": "duplicate" }
+```
+
+**Response 400 — 입력값 오류**
+```json
+{ "success": false, "error": "validation", "detail": "..." }
+```
+
+## 6. 정원 제어 — 원자적 트랜잭션
 
 ```javascript
-// 클래스 목록 조회
-const { data: classes } = await supabase
-  .from('classes')
-  .select('*')
-  .eq('is_active', true)
-  .order('datetime', { ascending: true });
+// routes/classes.js — POST /api/register 핵심 로직
+const client = await pool.connect();
+try {
+  await client.query('BEGIN');
 
-// 신청 (원자 함수 호출)
-const { data, error } = await supabase.rpc('register_for_class', {
-  p_class_id: classId,
-  p_name: applicantName
-});
+  // 1. 원자적 업데이트: enrolled < capacity 조건이 경쟁 방지 핵심
+  const result = await client.query(`
+    UPDATE classes
+    SET    enrolled = enrolled + 1
+    WHERE  id = $1
+      AND  enrolled < capacity
+      AND  is_active = true
+  `, [classId]);
 
-if (!data.success) {
-  // data.error === 'full' → '마감' 처리
+  if (result.rowCount === 0) {
+    await client.query('ROLLBACK');
+    return res.status(409).json({ success: false, error: 'full' });
+  }
+
+  // 2. 신청 기록 저장 (중복이면 unique constraint가 에러 발생)
+  await client.query(
+    'INSERT INTO registrations (class_id, applicant_name) VALUES ($1, $2)',
+    [classId, name]
+  );
+
+  await client.query('COMMIT');
+  res.json({ success: true });
+
+} catch (err) {
+  await client.query('ROLLBACK');
+  if (err.code === '23505') {  // unique violation
+    return res.status(409).json({ success: false, error: 'duplicate' });
+  }
+  throw err;
+} finally {
+  client.release();
 }
 ```
 
-## 8. 보안 체크리스트
+**왜 안전한가**: PostgreSQL 트랜잭션 + 행 단위 잠금. `enrolled < capacity` 조건이 같은 행의 동시 트랜잭션 중 하나만 성공하게 함.  
+모든 쿼리는 `$1, $2` 파라미터화 → SQL 인젝션 불가.
 
-- [ ] `config.js` → `.gitignore`에 추가
-- [ ] RLS 활성화 확인 (classes, registrations 모두)
-- [ ] `register_for_class` 함수의 `SECURITY DEFINER` 소유자 확인
-- [ ] anon key로 `registrations` 직접 INSERT 불가 확인
+## 7. 보안 미들웨어 (middleware/security.js)
+
+```javascript
+import helmet from 'helmet';
+import cors from 'cors';
+import rateLimit from 'express-rate-limit';
+
+export const securityMiddleware = [
+  helmet(),                          // HTTP 보안 헤더 (XSS, clickjacking 등)
+  cors({ origin: process.env.CORS_ORIGIN }),  // 허용 도메인만
+  rateLimit({
+    windowMs: 15 * 60 * 1000,       // 15분
+    max: 20,                         // IP당 최대 20회
+    message: { error: 'too_many_requests' }
+  })
+];
+```
+
+**입력값 검증** (express-validator):
+- `name`: 1~50자, 문자·공백만 허용
+- `class_id`: UUID 형식 확인
+
+## 8. 로컬 PostgreSQL 설정
+
+```sql
+-- psql -U postgres 로 접속 후 실행
+CREATE DATABASE class_signup;
+CREATE USER class_app WITH PASSWORD '안전한비밀번호';
+GRANT CONNECT ON DATABASE class_signup TO class_app;
+\c class_signup
+GRANT USAGE ON SCHEMA public TO class_app;
+GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO class_app;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO class_app;
+```
+
+슈퍼유저(`postgres`)는 앱에서 직접 사용하지 않음 → 최소 권한 원칙.
+
+## 9. Render 배포 설정
+
+- **Build Command**: `npm install`
+- **Start Command**: `node server.js`
+- **Environment Variables**: Render 대시보드에서 직접 입력 (코드에 없음)
+- **Health Check**: `GET /health` 엔드포인트 추가 (서버 살아있음 확인용)
+
+## 10. Supabase 이식 시 주의사항
+
+- Supabase는 PostgreSQL 15+ → 스키마 그대로 호환
+- Supabase에서는 **direct connection** (port 5432) 사용 (Supabase Pooler도 가능)
+- RLS: 앱이 DB에 직접 접속하므로 RLS 불필요 (서버사이드에서 접근 제어)
+- Supabase 대시보드 → Settings → Database → Connection string 복사하여 `.env` 적용

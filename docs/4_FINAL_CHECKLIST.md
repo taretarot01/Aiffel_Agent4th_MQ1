@@ -5,83 +5,121 @@
 
 ---
 
-## DB / Supabase
+## 로컬 환경
 
-- [ ] `classes` 테이블 생성 완료
-- [ ] `registrations` 테이블 생성 완료
-- [ ] `classes` RLS 활성화 + public SELECT 정책 적용
-- [ ] `registrations` RLS 활성화 (직접 INSERT 차단)
-- [ ] `register_for_class` PostgreSQL 함수 생성 완료
-- [ ] 함수 테스트: 정상 신청 → `{"success": true}` 반환
-- [ ] 함수 테스트: 정원 초과 → `{"success": false, "error": "full"}` 반환
-- [ ] 샘플 클래스 3건 (A/B/C 각 1개) 등록 완료
-- [ ] anon key로 `registrations` 직접 INSERT 불가 확인
+- [ ] Node.js LTS (v20+) 설치 확인 (`node -v`)
+- [ ] PostgreSQL 설치 확인 (`psql -V`)
+- [ ] `npm install` 완료 (node_modules 존재)
+- [ ] `.env` 파일 존재 (로컬 DB 연결 정보)
+- [ ] `.env`가 `.gitignore`에 포함됨
+- [ ] `node_modules/`가 `.gitignore`에 포함됨
 
 ---
 
-## 프론트엔드 — 기본
+## DB (로컬 PostgreSQL)
+
+- [ ] `class_signup` 데이터베이스 생성
+- [ ] `class_app` 전용 role 생성 (슈퍼유저 아님)
+- [ ] `class_app`에 최소 권한만 부여 (SELECT, INSERT, UPDATE)
+- [ ] `classes` 테이블 생성
+- [ ] `registrations` 테이블 생성 (UNIQUE 제약 포함)
+- [ ] 샘플 클래스 3건 (A/B/C) INSERT 완료
+- [ ] 직접 `psql`로 데이터 확인
+
+---
+
+## 백엔드 (Express)
+
+- [ ] `server.js` 실행 → `GET /health` 200 응답
+- [ ] `pool.js` PostgreSQL 연결 성공
+- [ ] `helmet` 미들웨어 적용 (HTTP 보안 헤더)
+- [ ] `cors` 미들웨어 적용 (CORS_ORIGIN 환경변수 사용)
+- [ ] `express-rate-limit` 적용 (IP당 15분/20회)
+- [ ] 에러 핸들러 미들웨어 존재 (500 처리)
+
+---
+
+## API — GET /api/classes
+
+- [ ] 클래스 목록 반환 (is_active = true 만)
+- [ ] `remaining` 필드 포함 (`capacity - enrolled`)
+- [ ] 날짜 오름차순 정렬
+
+---
+
+## API — POST /api/register
+
+- [ ] `class_id` UUID 형식 검증
+- [ ] `name` 길이·형식 검증 (1~50자)
+- [ ] 원자적 트랜잭션 (BEGIN / UPDATE / INSERT / COMMIT)
+- [ ] 마감 시 409 `{"error": "full"}` 반환
+- [ ] 중복 신청 시 409 `{"error": "duplicate"}` 반환
+- [ ] 검증 실패 시 400 반환
+- [ ] 모든 쿼리 파라미터화 (`$1, $2`) — SQL 인젝션 방지
+
+---
+
+## 프론트엔드
 
 - [ ] `index.html` 존재, 브라우저에서 열림
-- [ ] `style.css` 모바일 반응형 (375px 기준)
-- [ ] `config.js` gitignore 처리 (Supabase 키 미노출)
-- [ ] `.env.example` 작성 완료
-
----
-
-## 프론트엔드 — 클래스 목록
-
-- [ ] 페이지 로드 시 Supabase에서 클래스 조회
 - [ ] 클래스 카드에 레벨·제목·일시·장소·남은 자리 표시
-- [ ] 온라인 클래스: 지역 표시 없음
-- [ ] 오프라인 클래스: 지역 표시
+- [ ] 온라인 클래스: 지역 없음 / 오프라인: 지역 표시
 - [ ] 로딩 중 스피너 표시
-- [ ] 네트워크 오류 시 에러 메시지 표시
+- [ ] 이름 미입력 시 신청 차단
+- [ ] 신청 버튼 클릭 → POST /api/register 호출
+- [ ] 신청 성공 → 남은 자리 갱신 + 완료 메시지
+- [ ] 신청 중 버튼 비활성 (중복 클릭 방지)
+- [ ] 남은 자리 0 → '마감' 표시 + 버튼 disabled
+- [ ] 마감 메시지 · 중복 메시지 각각 표시
+- [ ] 모바일 반응형 (375px 기준)
 
 ---
 
-## 프론트엔드 — 신청 기능
+## 로컬 통합 테스트
 
-- [ ] 각 카드에 이름 입력 필드 존재
-- [ ] 이름 미입력 시 신청 불가 (유효성 검사)
-- [ ] 신청 버튼 클릭 → `register_for_class` rpc 호출
-- [ ] 신청 성공 → 남은 자리 즉시 감소 (UI 갱신)
-- [ ] 신청 성공 → 완료 메시지 표시
-- [ ] 신청 중 버튼 로딩 상태 + 중복 클릭 차단
-
----
-
-## 프론트엔드 — 마감 처리
-
-- [ ] 남은 자리 0 → '마감' 표시
-- [ ] 마감 시 신청 버튼 `disabled`
-- [ ] 마감 신청 시도 → '마감되었습니다' 메시지
-- [ ] 새로고침 후 마감 상태 유지
+- [ ] 정상 신청 → 남은 자리 감소 확인
+- [ ] 새로고침 후 신청 데이터 유지
+- [ ] 중복 신청 → '이미 신청하셨습니다'
+- [ ] 정원 초과 → '마감'
+- [ ] 탭 2개로 마지막 자리 동시 클릭 → 1명만 성공
 
 ---
 
-## 동시성 테스트
+## Supabase 이식
 
-- [ ] 새로고침 후 신청 데이터 유지 확인
-- [ ] 정원 1 클래스에 신청 2회 → 1회만 성공, 나머지 마감 처리 확인
-- [ ] DB `registrations` 행 수 = DB `classes.enrolled` 값 일치 확인
-
----
-
-## 보안
-
-- [ ] 코드에 Supabase 비밀 service role key 없음 (anon key만)
-- [ ] `config.js` 또는 키 파일이 `.gitignore`에 포함됨
-- [ ] GitHub에 푸시된 코드에 실제 키 없음 (git log 확인)
+- [ ] Supabase에 `schema.sql` 적용 완료
+- [ ] Supabase에 `seed.sql` 적용 완료
+- [ ] 로컬 `.env` Supabase 연결 정보로 교체 후 API 테스트 통과
 
 ---
 
-## 배포
+## Render 배포
 
-- [ ] GitHub Pages 활성화 완료
-- [ ] 배포 URL 접속 확인
-- [ ] 모바일(실기기 또는 DevTools) 레이아웃 확인
-- [ ] 배포 환경에서 클래스 조회 동작 확인
-- [ ] 배포 환경에서 신청 동작 확인
+- [ ] Render Web Service 생성 + GitHub repo 연결
+- [ ] Build Command: `npm install`
+- [ ] Start Command: `node server.js`
+- [ ] 환경변수 Render 대시보드에서 설정 (코드에 없음)
+- [ ] `GET /health` 200 응답 (배포 URL)
+- [ ] `CORS_ORIGIN` Render 앱 URL로 설정
+
+---
+
+## 프로덕션 테스트
+
+- [ ] 클래스 목록 조회 (배포 URL)
+- [ ] 신청 성공 (배포 URL)
+- [ ] 새로고침 후 데이터 유지 (배포 URL)
+- [ ] 마감 처리 (배포 URL)
+- [ ] 모바일 레이아웃 확인
+
+---
+
+## 보안 최종 확인
+
+- [ ] 코드에 DB 비밀번호 하드코딩 없음
+- [ ] 코드에 Supabase 비밀 키 하드코딩 없음
+- [ ] `.env` GitHub에 푸시되지 않음 (`git log` 확인)
+- [ ] Rate limit 동작 확인 (20회 초과 시 429 응답)
 
 ---
 
@@ -91,8 +129,8 @@
 - [ ] `docs/2_TECH_SPEC.md` 완성
 - [ ] `docs/3_WORK_UNITS.md` 완성
 - [ ] `docs/4_FINAL_CHECKLIST.md` 완성
-- [ ] `docs/README.md` 완성
-- [ ] `CLAUDE.md` 루트에 존재
+- [ ] `docs/README.md` 작업 인덱스 ✅ 업데이트
+- [ ] `CLAUDE.md` 현재 상태 업데이트
 
 ---
 
